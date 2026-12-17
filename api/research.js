@@ -133,27 +133,36 @@ if (!seen.has(b.toLowerCase())) { suggestions.push(b); seen.add(b.toLowerCase())
 }
 }
 
-if (!suggestions.length) {
-res.status(200).json({ keyword, recommended: null, byNiche: [], byVolume: [], docApiEnabled: hasDocApi, note: '연관검색어를 찾지 못했어요. 다른 표현으로 시도해보세요.' });
-return;
-}
-
-const allKeywords = [keyword, ...suggestions];
-const volumeData = await fetchVolumeForKeywords(allKeywords);
+// 연관검색어가 없어도 입력한 기본 키워드는 반드시 분석한다.
+// 띄어쓰기·대소문자만 다른 중복 키워드는 한 번만 조회한다.
 const normalizeKey = s => String(s).replace(/\s+/g, '').toLowerCase();
+const seenKeywords = new Set();
+const allKeywords = [keyword, ...suggestions].filter(s => {
+const key = normalizeKey(s);
+if (seenKeywords.has(key)) return false;
+seenKeywords.add(key);
+return true;
+});
+const volumeData = await fetchVolumeForKeywords(allKeywords);
 const rel = allKeywords.map(sug => {
 const match = volumeData.find(v => normalizeKey(v.relKeyword) === normalizeKey(sug));
 return match || { relKeyword: sug, monthlyPcQcCnt: 0, monthlyMobileQcCnt: 0, compIdx: null };
 });
 
-const withVolume = rel
+const sortedByVolume = rel
 .map(k => {
 const pc = normalizeCnt(k.monthlyPcQcCnt);
 const mobile = normalizeCnt(k.monthlyMobileQcCnt);
 return { keyword: k.relKeyword, pc, mobile, volume: pc + mobile, compIdx: k.compIdx || null };
 })
-.sort((a, b) => b.volume - a.volume)
-.slice(0, 30);
+.sort((a, b) => b.volume - a.volume);
+
+// 문서수 조회는 기존처럼 최대 30개로 유지하되 기본 키워드에 한 자리를 보장한다.
+const withVolume = sortedByVolume.slice(0, 30);
+const originalVolumeEntry = sortedByVolume.find(k => normalizeKey(k.keyword) === normalizeKey(keyword));
+if (originalVolumeEntry && !withVolume.includes(originalVolumeEntry)) {
+withVolume[withVolume.length - 1] = originalVolumeEntry;
+}
 
 const withDocs = await Promise.all(
 withVolume.map(async k => {
